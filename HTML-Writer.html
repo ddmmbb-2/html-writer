@@ -49,14 +49,14 @@ button:disabled{cursor:default;opacity:.45}
 .paper-scroll{padding:2px 8px 10px;margin:-2px -8px -10px}
 .paper-scroll[data-magnified]{overflow-x:auto}
 .workspace:has(.paper-scroll[data-magnified]){max-width:none;grid-template-columns:160px minmax(0,1fr)}
-.paper-space{position:relative;margin-inline:auto}
+.paper-space{position:relative;margin-inline:auto;width:var(--page-width)}
 .paper-space[data-scaled]{
 width:calc(var(--document-width) * var(--document-zoom));
 height:calc(var(--document-height) * var(--document-zoom))
 }
 .paper-space[data-reduced]{overflow:clip;overflow-clip-margin:12px}
 .paper-frame,.sheet-area{--image-inset:0px;--image-inset-top:0px;--image-inset-right:0px;--image-inset-bottom:0px;--image-inset-left:0px}
-.paper-frame{--image-inset:var(--page-margin);--image-inset-top:var(--page-margin-top);--image-inset-right:var(--page-margin-right);--image-inset-bottom:var(--page-margin-bottom);--image-inset-left:var(--page-margin-left);position:relative;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+.paper-frame{width:var(--page-width);--image-inset:var(--page-margin);--image-inset-top:var(--page-margin-top);--image-inset-right:var(--page-margin-right);--image-inset-bottom:var(--page-margin-bottom);--image-inset-left:var(--page-margin-left);position:relative;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 .paper-space[data-scaled]>.paper-frame{
 position:absolute;top:0;left:0;width:var(--document-width);
 transform:scale(var(--document-zoom));transform-origin:top left
@@ -215,7 +215,26 @@ dialog label.dialog-check input{width:auto;min-height:0;margin:0}
 .ai-compose-actions{justify-content:flex-end}
 @media screen and (min-width:1120px){#app[data-ask-open="true"]{margin-right:var(--writer-ai-width)}}
 @media (prefers-reduced-motion:reduce){#writer-ai{transition:none}}
-@media screen and (max-width:780px){.workspace{display:block;padding:13px 10px}.outline{display:none}.paper-frame{--image-inset:clamp(22px,8vw,68px)}}
+/* Mobile layout: never reflow the A4 source to the viewport. Read mode uses the actual print paginator; edit mode scales the single editable source. */
+[data-mode="read"] :is(#new-file,#copy-document,#file-size,[data-ai-toggle],[data-web-ai-toggle],[data-margin-open]){display:none!important}
+#mobile-read-zoom{display:none}
+.paper-frame,.sheet{-webkit-text-size-adjust:none;text-size-adjust:none}
+@media screen and (max-width:1000px){
+  .workspace{display:block;padding:13px 10px}.outline{display:none}
+  .paper-scroll{overflow-x:auto}
+  [data-mode="read"]:not([data-preview="true"]) .workspace{display:none}
+  [data-mode="read"]:not([data-preview="true"]) #preview{display:block}
+  [data-mode="read"]:not([data-preview="true"]) :is(.preview-bar,#preview-note){display:none}
+  [data-mode="read"] #document-zoom{display:none}
+  [data-mode="read"] #mobile-read-zoom{display:inline-flex}
+  [data-mode="read"]:not([data-preview="true"]) #sheets{padding-top:12px}
+  #preview-attachments{margin-inline:10px}
+}
+@media screen and (max-width:550px){
+  [data-mode="read"] .top{gap:6px;padding-block:7px}
+  [data-mode="read"] .actions{gap:4px}
+  [data-mode="read"] .actions button{font-size:12px;padding-inline:7px}
+}
 @media screen and (max-width:550px){.tools,.group{gap:4px}.tools .group,#table-tools .group{max-width:100%;flex-wrap:wrap;padding-right:4px}.tools button,.tools select{font-size:12px;max-width:100%}}
 .attachment-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 12px;padding:7px 11px;border:1px solid var(--edge);border-radius:8px;background:#f7faf7;font-size:13px}
 #preview-attachments{max-width:var(--page-width);margin:0 auto 12px}
@@ -349,7 +368,7 @@ font:11px/1.4 var(--sans);
 <button type="button" id="new-file">新文件</button>
 <button type="button" id="copy-document">複製全文</button>
 <button type="button" id="mode">閱讀模式</button>
-<span id="document-zoom"></span>
+<span id="document-zoom"></span><span id="mobile-read-zoom"></span>
 <button type="button" data-margin-open="" title="調整頁面邊界（上下左右 mm）">邊界 18mm</button>
 <button type="button" id="open-preview">列印預覽</button>
 <button type="button" class="ai-toggle" data-ai-toggle="" aria-controls="writer-ai" aria-expanded="false">AI 問文件</button>
@@ -583,7 +602,7 @@ HTML 文件維護契約
 - 表格沿用原生 rowspan、colspan。欄寬百分比儲存於直屬 colgroup，拖曳控制項位於正文之外。
 - 自由圖片保留在原插入點。圖層與位置儲存在 img 上，位置以正文左上角為原點，水平按正文寬度比例、垂直用 CSS px。
 - UI 只維護繁體中文；靜態介面直接寫 HTML，動態提示集中 messages。瀏覽器翻譯不應翻譯正文（translate=no）；另存使用初始 shell。
-- 分頁只讀正文副本。列印與 PDF 共用預覽建立的 #sheets 及同一套正文樣式。
+- 分頁只讀正文副本。手機閱讀、列印與 PDF 共用預覽建立的 #sheets 及同一套正文樣式。手機編輯維持固定 A4 寬度並整頁縮放，不將分頁副本設為可編輯。閱讀模式隱藏編輯及 AI 工具。
  - PDF 保留文字：專用隱藏 iframe 複製 HTML 的真實文字節點與表格，交給瀏覽器原生 PDF 引擎。嚴禁改成 canvas、html2canvas、截圖或將整頁轉為圖片。
  - PDF 可選取文字、搜尋、保留表格框線與儲存格文字；PDF 並非可直接合併／拆分儲存格的表格編輯器，後續編輯仍使用 HTML 原始檔。
  - 程式優先讓 LLM 容易定位、理解、局部修改與維護，不需迎合傳統人類可讀排版；新功能請維持清晰模組邊界。
@@ -702,6 +721,7 @@ function changed() {
   freeImages.refreshPicker();
   columnSizing.refresh();
   status();
+  mobileReading.refresh();
 }
 function remember() {
   const current = window.getSelection();
@@ -1138,9 +1158,16 @@ function mode(next) {
   fileName.readOnly = !next;
   $("tools").hidden = !next;
   $("mode").textContent = messageText(next ? "readMode" : "editMode");
-  if (next) restore();
-  else { tableEditing.clear(); chooseImage(null); }
+  if (next) { pageZoom.fitDocument(); restore(); }
+  else {
+    tableEditing.clear(); chooseImage(null);
+    if (app.dataset.askOpen === "true") writerAI.close();
+    if (app.dataset.webAiOpen === "true") writerWebAI.close();
+    voiceInput.stop();
+  }
   syncContext();
+  pageZoom.fitDocument();
+  mobileReading.refresh();
 }
 function objectKey() { return "object-" + Date.now().toString(36) + "-" + (++keyIndex); }
 function findObject(tag,key) { return Array.from(paper.querySelectorAll(tag)).find(node => node.dataset.object === key); }
@@ -2383,7 +2410,7 @@ const pageZoom = (() => {
   const min = 20, max = 300, step = 10, a4Pixels = 210 * 96 / 25.4;
   const frame = paper.parentElement, space = frame.parentElement, viewport = space.parentElement;
   const clamp = percent => Math.min(max,Math.max(min,percent));
-  let previewPercent = null;
+  let previewPercent = null, documentPercent = null;
   function previewScale() {
     const {paddingLeft,paddingRight} = getComputedStyle(sheets);
     const available = sheets.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
@@ -2412,42 +2439,48 @@ const pageZoom = (() => {
     zoomIn.addEventListener("click",() => update(clamp(percent() + step)));
     return refresh;
   }
-  const documentControls = controls("document-zoom","zoomActual",() => documentScale,percent => {
-    columnSizing.cancel();
-    freeImages.cancelDrag();
-    const {width,height} = getComputedStyle(frame);
-    space.style.setProperty("--document-width",width);
-    space.style.setProperty("--document-height",height);
-    documentScale = (percent ?? 100) / 100;
+  function fitDocument() {
+    const style = getComputedStyle(viewport);
+    const available = viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    if (available <= 0) return;
+    const width = a4Pixels, height = frame.offsetHeight;
+    if (!height) return;
+    const next = documentPercent === null ? Math.min(1,Math.max(min / 100,available / width)) : documentPercent / 100;
+    if (Math.abs(next - documentScale) > 0.00001) { columnSizing.cancel(); freeImages.cancelDrag(); }
+    documentScale = next;
+    space.style.setProperty("--document-width",width + "px");
+    space.style.setProperty("--document-height",height + "px");
     space.style.setProperty("--document-zoom",documentScale);
     space.toggleAttribute("data-scaled",documentScale !== 1);
     space.toggleAttribute("data-reduced",documentScale < 1);
     viewport.toggleAttribute("data-magnified",documentScale > 1);
     columnSizing.refresh();
     documentControls();
+  }
+  const documentControls = controls("document-zoom","zoomFit",() => documentScale,percent => {
+    documentPercent = percent;
+    fitDocument();
   });
-  const previewControls = controls("preview-zoom","zoomFit",previewScale,percent => {
-    previewPercent = percent;
-    fitPreview();
-  });
+  const setPreviewZoom = percent => { previewPercent = percent; fitPreview(); };
+  const previewControls = controls("preview-zoom","zoomFit",previewScale,setPreviewZoom);
+  const mobileReadControls = controls("mobile-read-zoom","zoomFit",previewScale,setPreviewZoom);
   function fitPreview() {
     if (!sheets.clientWidth) return;
     sheets.style.setProperty("--preview-zoom",previewScale());
     previewControls();
+    mobileReadControls();
   }
-  // Reserve the scaled footprint while the frame keeps its original layout measurements.
-  new ResizeObserver(([entry]) => {
-    if (entry.contentRect.width > 0) space.style.setProperty("--document-width",Math.min(entry.contentRect.width,a4Pixels) + "px");
-  }).observe(viewport);
-  new ResizeObserver(([entry]) => {
-    if (entry.contentRect.height > 0) space.style.setProperty("--document-height",entry.contentRect.height + "px");
-  }).observe(frame);
+  // The unscaled A4 width is invariant; observers only update its scaled footprint.
+  new ResizeObserver(fitDocument).observe(viewport);
+  new ResizeObserver(fitDocument).observe(frame);
   new ResizeObserver(fitPreview).observe(sheets);
   function refreshControls() {
+    fitDocument();
     documentControls();
     previewControls();
+    mobileReadControls();
   }
-  return {fitPreview,refreshControls};
+  return {fitDocument,fitPreview,refreshControls};
 })();
 
 const writerKnowledge = (() => {
@@ -3544,8 +3577,10 @@ async function preview() {
 function leavePreview() {
   previewTicket++;
   delete app.dataset.preview;
-  $("open-preview").focus();
+  $("open-preview").focus({preventScroll:true});
   syncContext();
+  pageZoom.fitDocument();
+  mobileReading.refresh();
 }
 /*
  * PDF TEXT EXPORT / 可搜尋 PDF
@@ -3618,7 +3653,7 @@ window.addEventListener("beforeprint",() => {
   if (!printReady) buildPreview();
 });
 window.addEventListener("afterprint",() => {
-  if (nativePreview) { delete app.dataset.preview; syncContext(); }
+  if (nativePreview) { delete app.dataset.preview; syncContext(); pageZoom.fitDocument(); mobileReading.refresh(); }
   nativePreview = false;
 });
 
@@ -3993,6 +4028,33 @@ const attachments = (() => {
     event.target.value = "";
   });
   return { render, clear };
+})();
+
+/* Mobile reader is a view of the existing preview DOM, not a second document model. */
+const mobileReading = (() => {
+  const media = window.matchMedia("(max-width:1000px)");
+  let job = 0, generation = 0;
+  const active = () => media.matches && !editing && app.dataset.preview !== "true";
+  function refresh() {
+    const ticket = ++generation;
+    cancelAnimationFrame(job);
+    if (!active()) return;
+    job = requestAnimationFrame(() => {
+      if (ticket !== generation || !active()) return;
+      buildPreview();
+      const pending = Array.from(paper.querySelectorAll("img")).filter(img => !img.complete || !img.naturalWidth);
+      const fontsLoading = document.fonts?.status === "loading";
+      if (pending.length || fontsLoading) {
+        Promise.all([document.fonts?.ready,...pending.map(img => img.decode().catch(()=>{}))]).then(() => {
+          if (ticket === generation && active()) buildPreview();
+        });
+      }
+    });
+  }
+  const onLayoutChange = () => { pageZoom.fitDocument(); pageZoom.fitPreview(); refresh(); };
+  if (media.addEventListener) media.addEventListener("change",onLayoutChange);
+  else media.addListener(onLayoutChange);
+  return {refresh};
 })();
 
 pageMargins.init();
