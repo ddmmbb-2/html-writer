@@ -422,6 +422,8 @@ font:11px/1.4 var(--sans);
 </div>
 <div class="group">
 <button type="button" data-table="select" aria-pressed="false">選取儲存格</button>
+<button type="button" data-table="select-all">選取整張表格</button>
+<button type="button" data-table="remove-table">刪除整張表格</button>
 <button type="button" data-table="merge-horizontal" disabled="">橫向合併</button>
 <button type="button" data-table="merge-vertical" disabled="">垂直合併</button>
 <button type="button" data-table="merge-range" disabled="">合併範圍</button>
@@ -550,9 +552,10 @@ font:11px/1.4 var(--sans);
 <label for="web-ai-destination">貼回文件的位置</label>
 <select id="web-ai-destination">
 <option value="replace">取代整份文件</option>
-<option value="cursor">插入到原游標所在段落後</option>
+<option value="cursor">插入到游標所在段落／表格後</option>
 <option value="append">加到文件最後</option>
 </select>
+<p id="web-ai-anchor" role="status" hidden></p>
 <label for="web-ai-request">希望 AI 製作的內容（可自行編輯）</label>
 <textarea id="web-ai-request" translate="no" class="notranslate" rows="4" placeholder="例如：請產生一份教育訓練公告，包括標題、時程、注意事項與表格。"></textarea>
 <label class="web-ai-check"><input type="checkbox" id="web-ai-include-doc"><span>在提示詞內附上目前文件 HTML（僅在勾選後才附上，請留意隱私）</span></label>
@@ -602,6 +605,7 @@ HTML 文件維護契約
 - 表格沿用原生 rowspan、colspan。欄寬百分比儲存於直屬 colgroup，拖曳控制項位於正文之外。
 - 自由圖片保留在原插入點。圖層與位置儲存在 img 上，位置以正文左上角為原點，水平按正文寬度比例、垂直用 CSS px。
 - UI 只維護繁體中文；靜態介面直接寫 HTML，動態提示集中 messages。瀏覽器翻譯不應翻譯正文（translate=no）；另存使用初始 shell。
+- 表格整選後 Delete／Backspace 移除整張表格，部分選取只清空儲存格；操作皆支援復原。網頁 AI 游標插入以正文頂層節點為錨點，表格內定位為整張表格之後，失效時拒絕插入，不默認追加。
 - 分頁只讀正文副本。手機閱讀、列印與 PDF 共用預覽建立的 #sheets 及同一套正文樣式。手機編輯維持固定 A4 寬度並整頁縮放，不將分頁副本設為可編輯。閱讀模式隱藏編輯及 AI 工具。
  - PDF 保留文字：專用隱藏 iframe 複製 HTML 的真實文字節點與表格，交給瀏覽器原生 PDF 引擎。嚴禁改成 canvas、html2canvas、截圖或將整頁轉為圖片。
  - PDF 可選取文字、搜尋、保留表格框線與儲存格文字；PDF 並非可直接合併／拆分儲存格的表格編輯器，後續編輯仍使用 HTML 原始檔。
@@ -1274,6 +1278,7 @@ const tableEditing = (() => {
       button(action).disabled = marked.length > 1;
     }
     const currentTable = (marked[0]?.cell || activeCell())?.closest("table");
+    button("select-all").disabled = button("remove-table").disabled = !currentTable;
     button("toggle-borders").setAttribute("aria-pressed",String(!!currentTable?.hasAttribute("data-borderless")));
   }
   function bounds(areas) {
@@ -1458,9 +1463,53 @@ const tableEditing = (() => {
     setSpan(added,"rowspan",end - cut);
     setSpan(added,"colspan",right - left);
   }
+  // Delete a complete table as one undoable edit. Partial selections clear only the selected cells.
+  function removeTable(table) {
+    if (!editing || !table || !paper.contains(table)) return false;
+    columnSizing.activate(null);
+    clear();
+    editHistory.perform(() => {
+      const range = document.createRange();
+      range.setStartBefore(table); range.collapse(true);
+      table.remove();
+      if (!paper.children.length && !paper.textContent.trim()) {
+        paper.replaceChildren(); const paragraph=make("p"); paragraph.append(make("br")); paper.append(paragraph);
+        range.selectNodeContents(paragraph); range.collapse(true);
+      }
+      focusRange(range);
+    });
+    chooseImage(null); changed(); syncContext();
+    return true;
+  }
+  function deleteSelection() {
+    const cells = marked.map(x=>x.cell).filter(c=>paper.contains(c));
+    if (!editing || !cells.length) return false;
+    const table=cells[0].closest("table"), grid=tableGrid(table);
+    if (cells.length===grid.cells.size && cells.every(c=>grid.cells.has(c))) return removeTable(table);
+    columnSizing.cancel(); clear();
+    editHistory.perform(()=>{
+      for(const cell of cells) cell.replaceChildren(make("br"));
+      pointAt(cells[0]);
+    });
+    changed(); syncContext(); return true;
+  }
   function change(action) {
-    const cell = activeCell();
+    const cell = marked[0]?.cell || activeCell();
     if (!editing || !cell) return;
+    if (action === "remove-table") { removeTable(cell.closest("table")); return; }
+    if (action === "select-all") {
+      const grid=tableGrid(cell.closest("table"));
+      clear(); chooseImage(null); pointAt(cell);
+      marked=Array.from(grid.cells.values());
+      for(const {cell:entry} of marked) entry.setAttribute("data-cell-selected","");
+      const box=bounds(marked);
+      if(marked.length>1){
+        if(marked.every(a=>a.top===box.top&&a.bottom===box.bottom))mergeAction="merge-horizontal";
+        else if(marked.every(a=>a.left===box.left&&a.right===box.right))mergeAction="merge-vertical";
+        else if(grid.slots.every(row=>Array.from({length:grid.width},(_,x)=>row[x]).every(Boolean)))mergeAction="merge-range";
+      }
+      syncContext(); return;
+    }
     if (action === "select") {
       if (pickStart) clear();
       else { pickStart = cell; select(cell,cell); }
@@ -1532,7 +1581,7 @@ const tableEditing = (() => {
       syncContext();
     });
   }
-  return {clear,syncTools,change,cells:()=>marked.map(x=>x.cell).filter(c=>paper.contains(c)),hasSelection:() => marked.length > 0};
+  return {clear,syncTools,change,deleteSelection,cells:()=>marked.map(x=>x.cell).filter(c=>paper.contains(c)),hasSelection:() => marked.length > 0};
 })();
 
 function resizeColumnPair(widths,boundary,delta,tableWidth) {
@@ -3393,9 +3442,43 @@ const writerWebAI = (() => {
   const includeDoc = $("web-ai-include-doc"), prompt = $("web-ai-prompt");
   const source = $("web-ai-result"), previewWrap = $("web-ai-preview-wrap");
   const preview = $("web-ai-preview"), feedback = $("web-ai-feedback");
+  const anchorLabel=$("web-ai-anchor");
   let prepared = null, anchor = null;
+  // Store a real top-level node/boundary, not a live Range that can collapse or move
+  // when the sidebar receives focus. A cell maps to its enclosing top-level table.
+  function anchorValid() {
+    return !!anchor && (anchor.node ? anchor.node.parentNode===paper : anchor.start===true);
+  }
+  function showAnchor() {
+    anchorLabel.hidden=destination.value!=="cursor";
+    if(!anchorValid()) { anchorLabel.textContent="尚未定位：請在文件中點選要插入的位置。"; return; }
+    if(anchor.start){anchorLabel.textContent="插入位置：文件開頭";return;}
+    const node=anchor.node, index=Array.from(paper.childNodes).slice(0,Array.from(paper.childNodes).indexOf(node)+1).filter(n=>n.nodeType===1 || n.textContent.trim()).length;
+    const label=node.nodeName==="TABLE"?"表格":node.nodeName?.match(/^H[1-6]$/)?"標題":"段落／區塊";
+    const excerpt=node.textContent.trim().replace(/\s+/g," ").slice(0,32);
+    anchorLabel.textContent=`插入位置：第 ${index} 個${label}後${excerpt?"（"+excerpt+"）":""}`;
+  }
+  function captureAnchor() {
+    if(!editing || app.dataset.preview==="true" || !paper.contains(document.activeElement))return;
+    const current=window.getSelection();
+    if(!current?.rangeCount)return;
+    const range=current.getRangeAt(0);
+    if(!paper.contains(range.commonAncestorContainer))return;
+    let node=range.endContainer;
+    if(node===paper){
+      // A root-level caret means the exact boundary before/after children, not EOF.
+      node=paper.childNodes[range.endOffset-1];
+      anchor=node?{node}:{start:true};
+    }else{
+      while(node && node.parentNode!==paper)node=node.parentNode;
+      if(!node)return;
+      anchor={node};
+    }
+    showAnchor();
+  }
   function message(text,error=false) { feedback.textContent=text; feedback.dataset.error=String(error); }
   function buildPrompt() {
+    showAnchor();
     const userRequest = request.value.trim() || "請產生一份排版完整、適合編輯的文件；資訊不完整時請避免編造細節。";
     const scope = destination.value === "replace" ? "產生一份完整文件" : "產生可插入現有文件的獨立章節或段落";
     let text = [
@@ -3482,35 +3565,49 @@ const writerWebAI = (() => {
   }
   function apply() {
     if(!prepared)return;
+    const method=destination.value;
+    if(method==="cursor" && !anchorValid()){
+      showAnchor();message("找不到有效的插入位置。請回到正文點選段落或表格，再按確認匯入；不會自動加到文件末尾。",true);return;
+    }
+    const savedAnchor=anchor;
     if(app.dataset.preview==="true")leavePreview();
     if(destination.value==="replace" && paper.textContent.trim() && !window.confirm("這會取代目前整份文件。確定繼續？"))return;
     if(!editing)mode(true);
     // Rebuild nodes at apply-time so repeat previews cannot share child DOM objects.
     const fragment=document.createRange().createContextualFragment(prepared);
-    const method=destination.value, savedAnchor=anchor && paper.contains(anchor.commonAncestorContainer)?anchor:null;
+    const last=fragment.lastChild;
     editHistory.perform(()=>{
       if(method==="replace")paper.replaceChildren(fragment);
-      else if(method==="cursor" && savedAnchor){
-        let node=savedAnchor.startContainer.nodeType===Node.ELEMENT_NODE?savedAnchor.startContainer:savedAnchor.startContainer.parentElement;
-        while(node&&node.parentElement!==paper)node=node.parentElement;
-        if(node?.parentElement===paper)node.after(fragment);else paper.append(fragment);
+      else if(method==="cursor"){
+        if(savedAnchor.start)paper.prepend(fragment);else savedAnchor.node.after(fragment);
       } else paper.append(fragment);
       if(!paper.childNodes.length)paper.innerHTML="<p><br></p>";
-      const range=document.createRange();range.selectNodeContents(paper);range.collapse(false);focusRange(range);
+      const range=document.createRange();
+      if(last?.parentNode===paper)range.setStartAfter(last);else range.selectNodeContents(paper);
+      range.collapse(false);focusRange(range);
     });
-    tableEditing.clear();chooseImage(null);prepared=null;anchor=null;previewWrap.hidden=true;
-    changed();syncContext();message("已匯入文件，可繼續編輯、另存 HTML 或輸出文字型 PDF。");
+    tableEditing.clear();chooseImage(null);prepared=null;previewWrap.hidden=true;
+    anchor=last?.parentNode===paper?{node:last}:null;
+    showAnchor();changed();syncContext();message("已匯入文件，可繼續編輯、另存 HTML 或輸出文字型 PDF。");
   }
   function toggle(open) {
     if(open && app.dataset.askOpen==="true")writerAI.close();
-    if(open && app.dataset.preview!=="true" && editing && selection && paper.contains(selection.commonAncestorContainer))anchor=selection.cloneRange();
+    if(open)captureAnchor();
     app.dataset.webAiOpen=String(open);drawer.inert=!open;
     for(const button of toggles)button.setAttribute("aria-expanded",String(open));
     pageZoom.fitPreview();
     if(open){buildPrompt();$("web-ai-close").focus({preventScroll:true});}
   }
   function close(){toggle(false);}
-  for(const button of toggles)button.addEventListener("click",()=>toggle(app.dataset.webAiOpen!=="true"));
+  // Capture before the toolbar steals focus, and follow intentional new caret positions
+  // in the document even when the drawer stays open.
+  document.addEventListener("selectionchange",captureAnchor);
+  paper.addEventListener("pointerup",captureAnchor);
+  paper.addEventListener("keyup",captureAnchor);
+  for(const button of toggles){
+    button.addEventListener("pointerdown",()=>{if(app.dataset.webAiOpen!=="true")captureAnchor();});
+    button.addEventListener("click",()=>toggle(app.dataset.webAiOpen!=="true"));
+  }
   $("web-ai-close").addEventListener("click",close);
   for(const field of [destination,request,includeDoc])field.addEventListener("input",buildPrompt);
   $("web-ai-copy").addEventListener("click",copyPrompt);
@@ -3754,6 +3851,10 @@ document.addEventListener("keydown",event => {
   if (event.key === "Escape" && writerAI.closeFrom(event.target)) { event.preventDefault(); return; }
   if (event.key === "Escape" && columnSizing.cancel()) { event.preventDefault(); return; }
   if (event.key === "Escape" && app.dataset.preview === "true") leavePreview();
+  if (editing && paper.contains(event.target) && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      (event.key === "Delete" || event.key === "Backspace") && tableEditing.deleteSelection()) {
+    event.preventDefault(); return;
+  }
   if (tableEditing.hasSelection() && (event.key === "Escape" || (paper.contains(event.target)
     && !event.ctrlKey && !event.metaKey && (event.key.length === 1 || /^(Arrow|Backspace|Delete|Enter|Home|End)/.test(event.key))))) {
     tableEditing.clear();
