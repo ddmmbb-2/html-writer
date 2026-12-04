@@ -391,7 +391,7 @@ font:11px/1.4 var(--sans);
 <button type="button" data-command="bold" aria-label="粗體" title="粗體"><b>B</b></button>
 <button type="button" data-command="italic" aria-label="斜體" title="斜體"><i>I</i></button>
 <button type="button" data-command="underline" aria-label="底線" title="底線"><u>U</u></button>
-<div class="color-control" id="color-control"><button type="button" id="color-apply" title="套用上次使用的文字顏色" aria-label="套用文字顏色">A<span id="color-indicator"></span></button><button type="button" id="color-toggle" aria-expanded="false" aria-controls="color-swatches" title="選擇文字顏色">▾</button><div id="color-swatches" hidden></div></div>
+<div class="color-control" id="color-control"><button type="button" id="color-apply" title="套用上次使用的文字顏色" aria-label="套用文字顏色">A<span id="color-indicator"></span></button><button type="button" id="color-toggle" aria-expanded="false" aria-controls="color-swatches" title="選擇文字顏色">▾</button><div id="color-swatches" hidden=""></div></div>
 </div>
 <div class="group">
 <select id="alignment" aria-label="段落對齊"><option value="">對齊</option><option value="justifyLeft">靠左</option><option value="justifyCenter">置中</option><option value="justifyRight">靠右</option></select>
@@ -2192,8 +2192,13 @@ function saveHTML(){
 }
 
 /* The shared A4 layout consumes structural copies of the same HTML as the editor. */
-/* LAYOUT: share row-span grouping and heading reserve across actual preview and estimated guides. */
+/* LAYOUT: share row-span grouping, row continuation policy and heading reserve across preview and estimated guides. */
 const headingReserve=76;
+// A long ordinary row may continue on the next page. Keep vertical merges intact.
+const tableSplitReserve=76;
+function canSplitTableRow(group,rows){
+  return group.end===group.start+1 && Array.from(rows[group.start].cells).every(cell=>cell.rowSpan===1);
+}
 function tablePageGroups(table){const {rows,cells}=tableGrid(table),groups=[];for(const body of table.tBodies){let start=body.rows[0]?.rowIndex;if(start===undefined)continue;const limit=start+body.rows.length;while(start<limit){let end=start+1;for(let y=start;y<end;y++)for(const cell of rows[y].cells)end=Math.max(end,cells.get(cell).bottom);groups.push({body,start,end});start=end;}}return {rows,groups};}
 const paginator = (() => {
   const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh-Hant",{granularity:"grapheme"}) : null;
@@ -2333,21 +2338,106 @@ const paginator = (() => {
         }
       }
     }
+    // Build page fragments from the original table without modifying the editable source.
+    // Fill whole rows first, then split a long ordinary row only if useful space remains.
     function placeTable(table) {
       const {rows,groups}=tablePageGroups(table);
       if (!groups.length) { placeAtomic(table); return; }
-      placeSeries(groups.length,(start,end) => {
-        const part = table.cloneNode(false);
-        for (const child of table.children) if (child.matches("caption,colgroup")) part.append(child.cloneNode(true));
-        if (table.tHead) part.append(table.tHead.cloneNode(true));
-        let section;
-        for (const group of groups.slice(start,end)) {
-          if (section !== group.body) { section = group.body; part.append(section.cloneNode(false)); }
-          part.tBodies[part.tBodies.length - 1].append(...rows.slice(group.start,group.end).map(row => row.cloneNode(true)));
-        }
-        if (end === groups.length && table.tFoot) part.append(table.tFoot.cloneNode(true));
+      function base() {
+        const part=table.cloneNode(false);
+        for(const child of table.children) if(child.matches("caption,colgroup")) part.append(child.cloneNode(true));
+        if(table.tHead) part.append(table.tHead.cloneNode(true));
         return part;
-      });
+      }
+      // Nested lists/tables are atomic within a cell; text/paragraphs can break at graphemes.
+      function cellPoints(cell) {
+        const points=[];
+        function visit(node,parent,index){
+          if(node.nodeType===Node.TEXT_NODE){
+            if(graphemes) for(const piece of graphemes.segment(node.data)) points.push([node,piece.index+piece.segment.length]);
+            else {let offset=0;for(const ch of node.data){offset+=ch.length;points.push([node,offset]);}}
+          }else if(node.nodeType===Node.ELEMENT_NODE){
+            if(node.matches("img,br,hr,table,ol,ul,figure")||!node.childNodes.length) points.push([parent,index+1]);
+            else Array.from(node.childNodes).forEach((child,i)=>visit(child,node,i));
+          }
+        }
+        Array.from(cell.childNodes).forEach((child,i)=>visit(child,cell,i));
+        return points;
+      }
+      function cellContent(cell,boundary,head){
+        const range=document.createRange();range.selectNodeContents(cell);
+        if(head)range.setEnd(...boundary);else range.setStart(...boundary);
+        return range.cloneContents();
+      }
+      // The candidate row is already in its real table, so every measurement uses the
+      // actual column widths, border collapse, margins, fonts and available page height.
+      function splitRow(source,body,allowShort){
+        if(!allowShort && limit()-used()<tableSplitReserve)return null;
+        const front=source.cloneNode(false),tail=source.cloneNode(false);
+        for(const cell of source.cells){front.append(cell.cloneNode(false));tail.append(cell.cloneNode(false));}
+        body.append(front);
+        if(used()>limit()){front.remove();return null;}
+        let progress=false,remaining=false;
+        for(let i=0;i<source.cells.length;i++){
+          const cell=source.cells[i],out=front.cells[i],rest=tail.cells[i];
+          const full=()=>Array.from(cell.childNodes,n=>n.cloneNode(true));
+          out.replaceChildren(...full());
+          if(used()<=limit()){if(cell.childNodes.length)progress=true;continue;}
+          out.replaceChildren();
+          const points=cellPoints(cell);
+          const n=largestFit(points.length,count=>{
+            out.replaceChildren(cellContent(cell,points[count-1],true));
+            return used()<=limit();
+          });
+          out.replaceChildren();
+          if(n){
+            out.append(cellContent(cell,points[n-1],true));
+            rest.append(cellContent(cell,points[n-1],false));
+            progress=true;
+          }else rest.append(...full());
+          // Range can leave an empty formatting wrapper; don't generate a phantom row.
+          if(rest.textContent.length||rest.querySelector("img,br,hr,table,ol,ul,figure"))remaining=true;
+        }
+        if(!progress||!remaining||used()>limit()){front.remove();return null;}
+        return tail;
+      }
+      let index=0,continuation=null;
+      while(index<groups.length){
+        const prior=flow.childElementCount>0,part=base();
+        flow.append(part);
+        let section=null,body=null,placed=false;
+        while(index<groups.length){
+          const group=groups[index];
+          if(section!==group.body){section=group.body;body=section.cloneNode(false);part.append(body);}
+          const originals=continuation?[continuation]:rows.slice(group.start,group.end);
+          const candidates=originals.map(row=>row.cloneNode(true));
+          body.append(...candidates);
+          const foot=index===groups.length-1&&table.tFoot?table.tFoot.cloneNode(true):null;
+          if(foot)part.append(foot);
+          if(used()<=limit()){
+            placed=true;index++;continuation=null;continue;
+          }
+          candidates.forEach(row=>row.remove());if(foot)foot.remove();
+          const tail=canSplitTableRow(group,rows)?splitRow(originals[0],body,!prior&&!placed):null;
+          if(tail){continuation=tail;placed=true;}
+          if(!body.rows.length)body.remove();
+          break;
+        }
+        if(index===groups.length)break;
+        if(!placed){
+          part.remove();
+          if(!prior){
+            // A vertically merged group or an indivisible object taller than a full
+            // sheet must stay intact. Preserve existing proportional-scale fallback.
+            const group=groups[index],single=base(),section=group.body.cloneNode(false);
+            section.append(...(continuation?[continuation]:rows.slice(group.start,group.end)).map(row=>row.cloneNode(true)));
+            single.append(section);
+            if(index===groups.length-1&&table.tFoot)single.append(table.tFoot.cloneNode(true));
+            placeAtomic(single);index++;continuation=null;
+          }
+        }
+        if(index<groups.length)newPage();
+      }
     }
     function placeList(list) {
       const items = Array.from(list.children);
@@ -3851,6 +3941,10 @@ const pageBreakGuides = (() => {
     const padTop = parseFloat(style.paddingTop) || 0;
     const breaks = [];
     let pageStart = padTop;
+    const paperRect=paper.getBoundingClientRect();
+    const scale=paperRect.width/Math.max(1,paper.offsetWidth)||1;
+    const yOf=el=>(el.getBoundingClientRect().top-paperRect.top)/scale;
+    const heightOf=el=>el.getBoundingClientRect().height/scale;
 
     const addBreak = (y) => {
       breaks.push(y);
@@ -3859,8 +3953,8 @@ const pageBreakGuides = (() => {
 
     for (const el of paper.children) {
       if (el.matches("img[data-image-layer]")) continue;
-      const top = el.offsetTop;
-      const bottom = top + el.offsetHeight;
+      const top = yOf(el);
+      const bottom = top + heightOf(el);
 
       // 1. 標題防孤行（對應列印預覽：剩餘高度小於 76px 就換頁）
       if (el.matches("h1,h2,h3,h4,h5,h6,hr")) {
@@ -3874,17 +3968,35 @@ const pageBreakGuides = (() => {
 
       // 2. 表格：逐列檢查，整列放不下就從該列上方換頁
       if (el.matches("table")) {
-        const theadHeight = el.tHead ? el.tHead.offsetHeight : 0;
+        const theadHeight=el.tHead?heightOf(el.tHead):0;
         const {rows,groups}=tablePageGroups(el);
-        for(const {start,end} of groups){const rTop=el.offsetTop+rows[start].offsetTop,last=rows[end-1],rBottom=el.offsetTop+last.offsetTop+last.offsetHeight;if(rBottom>pageStart+pageContentHeight&&rTop>pageStart){addBreak(rTop);pageStart-=theadHeight;}}
+        for(const group of groups){
+          const {start,end}=group,rTop=yOf(rows[start]),last=rows[end-1],rBottom=yOf(last)+heightOf(last);
+          if(rBottom<=pageStart+pageContentHeight)continue;
+          const split=canSplitTableRow(group,rows),available=pageStart+pageContentHeight-rTop;
+          // This is a reference line, not a second paginator. For splittable long
+          // rows estimate a break inside the row, and account for repeated headers.
+          if(rTop>pageStart && (!split||available<tableSplitReserve)){
+            addBreak(start===groups[0].start?top:rTop);
+            if(start!==groups[0].start)pageStart-=theadHeight;
+          }
+          if(split){
+            while(rBottom>pageStart+pageContentHeight && pageContentHeight>theadHeight+1){
+              addBreak(pageStart+pageContentHeight);pageStart-=theadHeight;
+            }
+          }else if(rBottom>pageStart+pageContentHeight){
+            // Preview scales an oversized indivisible merged group on a single page.
+            pageStart=rBottom-pageContentHeight;
+          }
+        }
         continue;
       }
 
       // 3. 清單：逐項檢查
       if (el.matches("ul,ol")) {
         for (const li of el.children) {
-          const lTop = li.offsetTop;
-          const lBottom = lTop + li.offsetHeight;
+          const lTop = yOf(li);
+          const lBottom = lTop + heightOf(li);
           if (lBottom > pageStart + pageContentHeight && lTop > pageStart) {
             addBreak(lTop);
           }
